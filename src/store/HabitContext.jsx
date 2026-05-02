@@ -145,22 +145,11 @@ export const HabitProvider = ({ children }) => {
     return false;
   };
 
-  const spendPaperclips = async (amount) => {
-    if (paperclips >= amount) {
-      const newClips = paperclips - amount;
-      setPaperclips(newClips);
-      await authFetch('/api/stats', {
-        method: 'PUT',
-        body: JSON.stringify({ paperclips: newClips, lifetime_paperclips: lifetimePaperclips })
-      });
-      return true;
-    }
-    return false;
-  };
-
   const addHabit = async (name, reward) => {
     const res = await authFetch('/api/habits', { method: 'POST', body: JSON.stringify({ name, reward }) });
-    setHabits([...habits, await res.json()]);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to add habit');
+    setHabits([...habits, data]);
   };
   
   const deleteHabit = async (id) => {
@@ -170,7 +159,9 @@ export const HabitProvider = ({ children }) => {
 
   const addJar = async (label, target, color) => {
     const res = await authFetch('/api/jars', { method: 'POST', body: JSON.stringify({ label, target, color }) });
-    setJars([...jars, await res.json()]);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to add jar');
+    setJars([...jars, data]);
   };
 
   const deleteJar = async (id) => {
@@ -180,7 +171,9 @@ export const HabitProvider = ({ children }) => {
 
   const addTier = async (label, color, probability, tier_level) => {
     const res = await authFetch('/api/tiers', { method: 'POST', body: JSON.stringify({ label, color, probability, tier_level }) });
-    setTiers([...tiers, await res.json()]);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to add tier');
+    setTiers([...tiers, data]);
   };
 
   const deleteTier = async (id) => {
@@ -193,7 +186,7 @@ export const HabitProvider = ({ children }) => {
       user, token, login, register, logout,
       paperclips, lifetimePaperclips, habits, jars, tiers, loading,
       spinTokens, inventory, spendSpinToken, spendInventory,
-      completeHabit, spendPaperclips, addHabit, deleteHabit, addJar, deleteJar, addTier, deleteTier
+      completeHabit, addHabit, deleteHabit, addJar, deleteJar, addTier, deleteTier
     }}>
       {children}
     </HabitContext.Provider>

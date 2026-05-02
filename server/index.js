@@ -15,34 +15,43 @@ if (!JWT_SECRET) {
 }
 
 // --- Auth Routes ---
+const registerUser = db.transaction((username, hash) => {
+  const info = db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(username, hash);
+  const userId = Number(info.lastInsertRowid);
+  seedDefaultsForUser(userId);
+  return userId;
+});
+
 app.post('/api/auth/register', (req, res) => {
-  const { username, password } = req.body;
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
   if (!username || !password) return res.status(400).json({ error: 'Missing credentials' });
+  if (username.length < 3) return res.status(400).json({ error: 'Username must be at least 3 characters' });
+  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
 
   try {
     const hash = bcrypt.hashSync(password, 10);
-    const stmt = db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)');
-    const info = stmt.run(username, hash);
-    const userId = Number(info.lastInsertRowid);
-    
-    seedDefaultsForUser(userId);
-
+    const userId = registerUser(username, hash);
     const token = jwt.sign({ id: userId, username }, JWT_SECRET);
     res.json({ token, username });
   } catch (err) {
+    if (err && err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'Username already taken' });
+    }
     console.error("Registration Error: ", err);
-    res.status(400).json({ error: 'Registration failed: ' + err.message });
+    res.status(500).json({ error: 'Registration failed' });
   }
 });
 
 app.post('/api/auth/login', (req, res) => {
-  const { username, password } = req.body;
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
-  
+
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
-  
+
   const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET);
   res.json({ token, username: user.username });
 });
@@ -73,19 +82,17 @@ app.get('/api/stats', (req, res) => {
   res.json(stats || { paperclips: 0, lifetime_paperclips: 0 });
 });
 
-app.put('/api/stats', (req, res) => {
-  const { paperclips, lifetime_paperclips } = req.body;
-  const stmt = db.prepare('UPDATE user_stats SET paperclips = ?, lifetime_paperclips = ? WHERE user_id = ?');
-  stmt.run(paperclips, lifetime_paperclips, req.user.id);
-  res.json({ success: true });
-});
-
 // --- Habits ---
 app.get('/api/habits', (req, res) => {
   res.json(db.prepare('SELECT * FROM habits WHERE user_id = ?').all(req.user.id));
 });
 app.post('/api/habits', (req, res) => {
-  const { name, reward } = req.body;
+  const name = (req.body.name || '').trim();
+  const reward = Number.parseInt(req.body.reward, 10);
+  if (!name) return res.status(400).json({ error: 'Habit name is required' });
+  if (!Number.isFinite(reward) || reward < 1 || reward > 100) {
+    return res.status(400).json({ error: 'Reward must be between 1 and 100' });
+  }
   const info = db.prepare('INSERT INTO habits (user_id, name, reward) VALUES (?, ?, ?)').run(req.user.id, name, reward);
   res.json({ id: info.lastInsertRowid, name, reward });
 });
@@ -95,31 +102,32 @@ app.delete('/api/habits/:id', (req, res) => {
 });
 const PAPERCLIP_COLORS = ['Red', 'Blue', 'Green', 'Yellow', 'Purple'];
 
-app.post('/api/habits/:id/complete', (req, res) => {
-  const habitId = req.params.id;
-  const habit = db.prepare('SELECT * FROM habits WHERE id = ? AND user_id = ?').get(habitId, req.user.id);
-  if (!habit) return res.status(404).json({ error: 'Habit not found' });
-  
-  // Give spin tokens based on reward
-  db.prepare('UPDATE user_stats SET spin_tokens = spin_tokens + ? WHERE user_id = ?').run(habit.reward, req.user.id);
-  
-  // Give random colored paperclips
+const upsertInventory = db.prepare(`
+  INSERT INTO inventory (user_id, color, quantity)
+  VALUES (?, ?, 1)
+  ON CONFLICT(user_id, color) DO UPDATE SET quantity = quantity + 1
+`);
+
+const completeHabitTxn = db.transaction((userId, habit) => {
   const earnedClips = [];
   for (let i = 0; i < habit.reward; i++) {
     const isGolden = Math.random() < 0.02;
     const color = isGolden ? 'Golden' : PAPERCLIP_COLORS[Math.floor(Math.random() * PAPERCLIP_COLORS.length)];
     earnedClips.push(color);
-    
-    db.prepare(`
-      INSERT INTO inventory (user_id, color, quantity) 
-      VALUES (?, ?, 1)
-      ON CONFLICT(user_id, color) DO UPDATE SET quantity = quantity + 1
-    `).run(req.user.id, color);
+    upsertInventory.run(userId, color);
   }
-  
-  db.prepare('UPDATE user_stats SET paperclips = paperclips + ?, lifetime_paperclips = lifetime_paperclips + ? WHERE user_id = ?')
-    .run(habit.reward, habit.reward, req.user.id);
-    
+  db.prepare('UPDATE user_stats SET spin_tokens = spin_tokens + ?, paperclips = paperclips + ?, lifetime_paperclips = lifetime_paperclips + ? WHERE user_id = ?')
+    .run(habit.reward, habit.reward, habit.reward, userId);
+  return earnedClips;
+});
+
+app.post('/api/habits/:id/complete', (req, res) => {
+  const habitId = req.params.id;
+  const habit = db.prepare('SELECT * FROM habits WHERE id = ? AND user_id = ?').get(habitId, req.user.id);
+  if (!habit) return res.status(404).json({ error: 'Habit not found' });
+
+  const earnedClips = completeHabitTxn(req.user.id, habit);
+
   const updatedStats = db.prepare('SELECT * FROM user_stats WHERE user_id = ?').get(req.user.id);
   const updatedInventory = db.prepare('SELECT * FROM inventory WHERE user_id = ? AND quantity > 0').all(req.user.id);
   res.json({ success: true, reward: habit.reward, earnedClips, stats: updatedStats, inventory: updatedInventory });
@@ -130,12 +138,15 @@ app.get('/api/inventory', (req, res) => {
 });
 
 app.post('/api/inventory/spend', (req, res) => {
-  const { color, quantity } = req.body;
-  if (!color || !quantity) return res.status(400).json({ error: 'Missing parameters' });
-  
+  const color = req.body.color;
+  const quantity = Number.parseInt(req.body.quantity, 10);
+  if (!color || !Number.isFinite(quantity) || quantity < 1) {
+    return res.status(400).json({ error: 'Missing or invalid parameters' });
+  }
+
   const item = db.prepare('SELECT * FROM inventory WHERE user_id = ? AND color = ?').get(req.user.id, color);
   if (!item || item.quantity < quantity) return res.status(400).json({ error: 'Not enough inventory' });
-  
+
   db.prepare('UPDATE inventory SET quantity = quantity - ? WHERE id = ?').run(quantity, item.id);
   const updatedInventory = db.prepare('SELECT * FROM inventory WHERE user_id = ? AND quantity > 0').all(req.user.id);
   res.json({ success: true, inventory: updatedInventory });
@@ -155,7 +166,12 @@ app.get('/api/jars', (req, res) => {
   res.json(db.prepare('SELECT * FROM jars WHERE user_id = ?').all(req.user.id));
 });
 app.post('/api/jars', (req, res) => {
-  const { label, target, color } = req.body;
+  const label = (req.body.label || '').trim();
+  const target = Number.parseInt(req.body.target, 10);
+  const color = req.body.color;
+  if (!label) return res.status(400).json({ error: 'Jar label is required' });
+  if (!Number.isFinite(target) || target < 1) return res.status(400).json({ error: 'Target must be a positive integer' });
+  if (!color) return res.status(400).json({ error: 'Color is required' });
   const info = db.prepare('INSERT INTO jars (user_id, label, target, color) VALUES (?, ?, ?, ?)').run(req.user.id, label, target, color);
   res.json({ id: info.lastInsertRowid, label, target, color });
 });
@@ -169,7 +185,18 @@ app.get('/api/tiers', (req, res) => {
   res.json(db.prepare('SELECT * FROM tiers WHERE user_id = ?').all(req.user.id));
 });
 app.post('/api/tiers', (req, res) => {
-  const { label, color, probability, tier_level } = req.body;
+  const label = (req.body.label || '').trim();
+  const color = req.body.color;
+  const probability = Number(req.body.probability);
+  const tier_level = Number.parseInt(req.body.tier_level, 10);
+  if (!label) return res.status(400).json({ error: 'Tier label is required' });
+  if (!color) return res.status(400).json({ error: 'Color is required' });
+  if (!Number.isFinite(probability) || probability <= 0 || probability > 1) {
+    return res.status(400).json({ error: 'Probability must be between 0 and 1' });
+  }
+  if (!Number.isFinite(tier_level) || tier_level < 0) {
+    return res.status(400).json({ error: 'Tier level must be a non-negative integer' });
+  }
   const info = db.prepare('INSERT INTO tiers (user_id, label, color, probability, tier_level) VALUES (?, ?, ?, ?, ?)').run(req.user.id, label, color, probability, tier_level);
   res.json({ id: info.lastInsertRowid, label, color, probability, tier_level });
 });

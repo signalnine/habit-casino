@@ -68,10 +68,12 @@ export default function RewardWheel() {
     setNearMissMsg(null);
     setShowBonus(false);
 
-    // Physical wheel always has a random physical landing based on original probabilities
-    const rand = Math.random();
+    // Physical wheel always has a random physical landing based on original probabilities.
+    // Normalize so user-configured tiers don't have to sum to exactly 1.0.
+    const totalProb = tiers.reduce((sum, t) => sum + t.probability, 0) || 1;
+    const rand = Math.random() * totalProb;
     let cumulative = 0;
-    let selectedIndex = 0;
+    let selectedIndex = tiers.length - 1;
     for (let i = 0; i < tiers.length; i++) {
       cumulative += tiers[i].probability;
       if (rand <= cumulative) {
@@ -93,13 +95,10 @@ export default function RewardWheel() {
       setIsSpinning(false);
       
       let actualPrize = physicalLandingTier;
-      let downgrade = false;
 
       // True Near Miss Logic!
       // If landed on Tier 2 or 3, but haven't unlocked it, downgrade to Tier 1
       if (physicalLandingTier.tier_level > activeTierLevel && physicalLandingTier.tier_level !== 0 && physicalLandingTier.tier_level !== 4) {
-        downgrade = true;
-        // Find Tier 1
         actualPrize = tiers.find(t => t.tier_level === 1) || tiers[0];
         setNearMissMsg(`NEAR MISS! You physically landed on ${physicalLandingTier.label}, but because you only unlocked Tier ${activeTierLevel}, you were downgraded to ${actualPrize.label}.`);
       }
