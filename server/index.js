@@ -338,6 +338,63 @@ app.post('/api/spins/play', (req, res) => {
   });
 });
 
+// --- Redeem tokens without spinning (guaranteed Tier-1 "safe floor" rate) ---
+// payout per token = round(base_value * Tier-1 coin_multiplier). Does not
+// touch the bonus carry — redeeming is the no-gamble path, not a spin.
+const tier1Multiplier = (userId) => {
+  const t1 = db.prepare('SELECT coin_multiplier FROM tiers WHERE user_id = ? AND tier_level = 1').get(userId);
+  return t1?.coin_multiplier ?? 0;
+};
+
+const redeemTokenTxn = db.transaction((userId, tokenId, mult) => {
+  const token = db.prepare('SELECT * FROM spin_tokens WHERE id = ? AND user_id = ?').get(tokenId, userId);
+  if (!token) return { error: 'Token not found' };
+  const payout = Math.round(token.base_value * mult);
+  db.prepare('DELETE FROM spin_tokens WHERE id = ?').run(tokenId);
+  if (payout > 0) {
+    db.prepare('UPDATE user_stats SET paperclips = paperclips + ?, lifetime_paperclips = lifetime_paperclips + ? WHERE user_id = ?')
+      .run(payout, payout, userId);
+  }
+  logActivity.run(userId, 'redeem_token', `Cashed out token: ${token.habit_name} (base ${token.base_value}) → ${payout} coins`, payout);
+  return { payout };
+});
+
+app.post('/api/spins/redeem', (req, res) => {
+  const { token_id } = req.body;
+  if (token_id === undefined || token_id === null) {
+    return res.status(400).json({ error: 'token_id is required' });
+  }
+  const result = redeemTokenTxn(req.user.id, token_id, tier1Multiplier(req.user.id));
+  if (result.error) return res.status(404).json({ error: result.error });
+
+  const stats = db.prepare('SELECT * FROM user_stats WHERE user_id = ?').get(req.user.id);
+  const tokens = db.prepare('SELECT * FROM spin_tokens WHERE user_id = ? ORDER BY created_at, id').all(req.user.id);
+  res.json({ success: true, awarded: result.payout, stats, tokens });
+});
+
+const redeemAllTxn = db.transaction((userId, mult) => {
+  const toks = db.prepare('SELECT * FROM spin_tokens WHERE user_id = ?').all(userId);
+  let total = 0;
+  for (const t of toks) total += Math.round(t.base_value * mult);
+  db.prepare('DELETE FROM spin_tokens WHERE user_id = ?').run(userId);
+  if (total > 0) {
+    db.prepare('UPDATE user_stats SET paperclips = paperclips + ?, lifetime_paperclips = lifetime_paperclips + ? WHERE user_id = ?')
+      .run(total, total, userId);
+  }
+  if (toks.length > 0) {
+    logActivity.run(userId, 'redeem_all', `Cashed out ${toks.length} token${toks.length === 1 ? '' : 's'} → ${total} coins`, total);
+  }
+  return { count: toks.length, payout: total };
+});
+
+app.post('/api/spins/redeem_all', (req, res) => {
+  const result = redeemAllTxn(req.user.id, tier1Multiplier(req.user.id));
+
+  const stats = db.prepare('SELECT * FROM user_stats WHERE user_id = ?').get(req.user.id);
+  const tokens = db.prepare('SELECT * FROM spin_tokens WHERE user_id = ? ORDER BY created_at, id').all(req.user.id);
+  res.json({ success: true, count: result.count, awarded: result.payout, stats, tokens });
+});
+
 // --- Activity log ---
 app.get('/api/activity', (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 100, 500);

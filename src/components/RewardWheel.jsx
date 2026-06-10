@@ -28,8 +28,9 @@ const computeSlices = (tiers) => {
 };
 
 export default function RewardWheel() {
-  const { spinTokens, tiers, categories, playSpin, pendingMultiplier } = useHabits();
+  const { spinTokens, tiers, categories, playSpin, pendingMultiplier, redeemToken, redeemAllTokens } = useHabits();
   const [isSpinning, setIsSpinning] = useState(false);
+  const [redeeming, setRedeeming] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [result, setResult] = useState(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
@@ -64,6 +65,49 @@ export default function RewardWheel() {
   const selectedCategory = categories.find(c => c.id === Number(selectedCategoryId));
   const selectedToken = sortedTokens.find(t => String(t.id) === selectedTokenId);
   const canSpin = !isSpinning && selectedCategory && selectedToken;
+
+  // Safe-floor (Tier 1) redemption values — guaranteed coins without spinning.
+  const t1Multiplier = tiers.find(t => t.tier_level === 1)?.coin_multiplier ?? 0;
+  const redeemSelectedAmount = selectedToken ? Math.round(selectedToken.base_value * t1Multiplier) : 0;
+  const redeemAllAmount = sortedTokens.reduce((sum, t) => sum + Math.round(t.base_value * t1Multiplier), 0);
+
+  const redeemSelected = async () => {
+    if (!selectedToken || isSpinning || redeeming) return;
+    setRedeeming(true);
+    setResult(null);
+    try {
+      const data = await redeemToken(selectedToken.id);
+      setResult({
+        kind: 'redeem',
+        label: 'Cashed Out',
+        sub: `+${data.awarded} coins (${selectedToken.habit_name} · base ${selectedToken.base_value})`,
+        color: '#10b981',
+      });
+    } catch (e) {
+      setResult({ kind: 'error', label: 'Error', sub: e.message, color: '#ef4444' });
+    } finally {
+      setRedeeming(false);
+    }
+  };
+
+  const redeemAll = async () => {
+    if (sortedTokens.length === 0 || isSpinning || redeeming) return;
+    setRedeeming(true);
+    setResult(null);
+    try {
+      const data = await redeemAllTokens();
+      setResult({
+        kind: 'redeem',
+        label: 'Cashed Out',
+        sub: `+${data.awarded} coins from ${data.count} token${data.count === 1 ? '' : 's'}`,
+        color: '#10b981',
+      });
+    } catch (e) {
+      setResult({ kind: 'error', label: 'Error', sub: e.message, color: '#ef4444' });
+    } finally {
+      setRedeeming(false);
+    }
+  };
 
   const t3 = tiers.find(t => t.tier_level === 3);
   const previewLine = selectedToken && t3
@@ -258,6 +302,32 @@ export default function RewardWheel() {
       {!canSpin && !isSpinning && (
         <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
           {sortedTokens.length === 0 ? 'Complete a habit to earn a token.' : !selectedCategory ? 'Pick a category to enable spinning.' : ''}
+        </div>
+      )}
+
+      {sortedTokens.length > 0 && (
+        <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ textAlign: 'center', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+            …or skip the gamble and cash out at the guaranteed Tier 1 rate:
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              className="btn btn-outline"
+              onClick={redeemSelected}
+              disabled={!selectedToken || isSpinning || redeeming}
+              style={{ flex: 1, padding: '12px' }}
+            >
+              Cash out token (+{redeemSelectedAmount})
+            </button>
+            <button
+              className="btn btn-outline"
+              onClick={redeemAll}
+              disabled={isSpinning || redeeming}
+              style={{ flex: 1, padding: '12px' }}
+            >
+              Redeem all {sortedTokens.length} (+{redeemAllAmount})
+            </button>
+          </div>
         </div>
       )}
 

@@ -190,6 +190,32 @@ export const HabitProvider = ({ children }) => {
     setCategories(categories.filter(c => c.id !== id));
   };
 
+  // Cash out a token at the guaranteed Tier-1 rate instead of spinning.
+  const redeemToken = async (token_id) => {
+    const res = await authFetch('/api/spins/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ token_id })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Redeem failed');
+    setPaperclips(data.stats.paperclips);
+    setLifetimePaperclips(data.stats.lifetime_paperclips);
+    setSpinTokens(data.tokens);
+    fetchActivity();
+    return data;
+  };
+
+  const redeemAllTokens = async () => {
+    const res = await authFetch('/api/spins/redeem_all', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Redeem failed');
+    setPaperclips(data.stats.paperclips);
+    setLifetimePaperclips(data.stats.lifetime_paperclips);
+    setSpinTokens(data.tokens);
+    fetchActivity();
+    return data;
+  };
+
   // The server rolls the winning slice and tracks the bonus carry; we just
   // send the token + chosen category and reflect the authoritative result.
   const playSpin = async (token_id, category_id) => {
@@ -214,7 +240,8 @@ export const HabitProvider = ({ children }) => {
       spinTokens, activity, pendingMultiplier,
       completeHabit, addHabit, updateHabit, deleteHabit, addJar, deleteJar, redeemJar,
       updateTierMultiplier,
-      addCategory, updateCategory, deleteCategory, playSpin
+      addCategory, updateCategory, deleteCategory, playSpin,
+      redeemToken, redeemAllTokens
     }}>
       {children}
     </HabitContext.Provider>

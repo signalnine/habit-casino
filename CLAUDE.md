@@ -22,33 +22,38 @@ Two-tier app: a React 19 SPA in `src/` and an Express API in `server/` backed by
 - `seedDefaultsForUser(userId)` inserts the user's `user_stats` row plus default habits, jars, tiers (with `coin_multiplier`s), and one "Treats" category. The `user_stats` row is created here, not lazily — handlers `UPDATE` it and assume it exists, so any new user-creation path must seed it.
 - `server/index.js` — single-file Express app. Order matters: `/api/auth/register` and `/api/auth/login` are mounted **before** `app.use('/api', authenticateToken)`, so all other `/api/*` routes are JWT-protected. `JWT_SECRET` must be set in the environment (the server fails fast on startup if it's missing) — see `.env.example`. When running `npm run dev`, export it first or prefix the command, e.g. `JWT_SECRET=dev-secret npm run dev`.
 - All data is scoped by `req.user.id` — every query filters/inserts with `user_id` from the JWT. New endpoints must follow the same pattern.
-- Input validation is intentionally thin (most handlers destructure `req.body` directly with minimal guards). Don't mistake the absence of validation for a bug to "fix" unless asked — match the surrounding style.
+- Write endpoints validate their inputs (trim strings, range-check numbers, scope by `user_id`, return `404` when a row isn't the caller's). Match this when adding endpoints. The wheel is **server-authoritative**: `/api/spins/play` rolls the winning slice and tracks the bonus carry (`user_stats.pending_multiplier`) server-side — never trust a client-supplied tier or multiplier (see the "Trust model" note under Game/reward mechanic).
 
 ### Deployment
 
-The live instance runs on the host `capp` (reachable over Tailscale at `https://capp.leo-tiaki.ts.net`, tailnet-only) from `/Users/gabe/habit-casino` — **a plain directory, not a git checkout**, so there is no commit pinning what's live. This repo (`~/Downloads/habit-casino`) is kept in sync *from* that deployed tree, which is treated as canonical. In production:
-- `server/index.js` serves the built SPA: `express.static(dist)` plus a catch-all `app.get(/^(?!\/api\/).*/, …)` that returns `dist/index.html` for client-side routes. This block only activates if `dist/` exists, so the SPA must be built.
-- The server binds `0.0.0.0` (`HOST` env overrides) and is fronted by Tailscale Serve proxying `/` → `127.0.0.1:3001`.
+GitHub (`origin/main`) is the source of truth. The live instance runs on the host `capp` (reachable over Tailscale at `https://capp.leo-tiaki.ts.net`, tailnet-only) from `/Users/gabe/habit-casino`, which **is a git checkout tracking `origin/main`** — so what's live is pinned to a commit. (`~/Downloads/habit-casino` is just a dev clone.)
+
+- **Deploy:** `ssh capp /Users/gabe/deploy-habit-casino.sh`. The script (lives outside the working tree) backs up the DB, `git fetch` + `git reset --hard origin/main`, `npm ci`, `npm run build`, then restarts the service. So the whole flow is: push to `origin/main` → run that one command. **`git reset --hard` discards any edits made directly in the deploy dir** — change code via git, not in place.
+- **Process:** a launchd agent `com.gabe.habit-casino` (`~/Library/LaunchAgents/com.gabe.habit-casino.plist`, `KeepAlive`+`RunAtLoad`). Env lives in the plist, **not** a `.env` file: `JWT_SECRET`, `DATA_DIR`, `PORT=3001`, `HOST=127.0.0.1`, `NODE_ENV=production`. Manual restart: `launchctl kickstart -k gui/$(id -u)/com.gabe.habit-casino`. Logs: `/Users/gabe/habit-casino-logs/{out,err}.log`.
+- **Data lives outside the repo** at `$DATA_DIR=/Users/gabe/habit-casino-data/` (so `git reset --hard` can't touch it); the deploy script drops timestamped `data_v3.db.bak-*` backups there. Schema changes are applied by the idempotent migrations in `db.js` on startup — additive `ALTER`s, safe over existing prod data.
+- `server/index.js` serves the built SPA (`express.static(dist)` + the non-`/api` catch-all returning `dist/index.html`), so a `dist/` must exist — the deploy script builds it on-box (capp's `node_modules` includes dev deps, incl. `vite`). It binds `HOST` (`127.0.0.1` in prod) and is fronted by Tailscale Serve proxying `:443` `/` → `127.0.0.1:3001`.
 
 ### Game/reward mechanic
 
 Reward is split into **two steps**: completing a habit mints a *token*, and spinning the wheel *converts the token into coins*. ("Coins" in the UI are the `user_stats.paperclips` / `lifetime_paperclips` columns — the legacy colored-paperclip/inventory mechanic is gone.)
 
 1. **Complete a habit** (`POST /api/habits/:id/complete`): inserts one row into the `spin_tokens` table carrying the habit's `base_value` (and `habit_name`). No coins or RNG at this step — completion just produces a spendable token. `spin_tokens` is a **table of individual tokens**, not a counter.
-2. **Spin the wheel** (`POST /api/spins/play`, body `{ token_id, tier_id, category_id, multiplier }`): the server authoritatively recomputes the payout, consumes the token, and credits coins — all in one `db.transaction`:
-   - `effectiveMultiplier` by `tier_level`: levels 1/2/3 → that tier's `coin_multiplier`; level 4 (**Jackpot**) → the level-3 tier's `coin_multiplier × 2`; level 0 (**Bonus**) → `0`.
-   - `payout = round(token.base_value × effectiveMultiplier × multiplier)`, where `multiplier` is the client-supplied bonus carry (see below).
-   - Token row is `DELETE`d, `paperclips`/`lifetime_paperclips` incremented by `payout`, and an `activity_log` row written.
+2. **Spin the wheel** (`POST /api/spins/play`, body `{ token_id, category_id }`): the server rolls the winning slice, computes the payout, consumes the token, and credits coins — all in one `db.transaction`:
+   - The server picks the landing tier by weighted `probability` (`rollTier`), then `effectiveMultiplier` by `tier_level`: levels 1/2/3 → that tier's `coin_multiplier`; level 4 (**Jackpot**) → the level-3 tier's `coin_multiplier × 2`; level 0 (**Bonus**) → `0`.
+   - `payout = round(token.base_value × effectiveMultiplier × carry)`, where `carry` is the server-tracked bonus multiplier (`user_stats.pending_multiplier`, see below).
+   - Token row is `DELETE`d, `paperclips`/`lifetime_paperclips` incremented by `payout`, the carry updated, and an `activity_log` row written. The response includes the rolled `tier_id` so the client can animate to it.
 
-**Trust model (important):** the *client* picks which slice the wheel lands on. `RewardWheel.jsx` rolls `Math.random()` against the tiers' normalized `probability` values, animates to that slice, then calls `playSpin` with the chosen `tier_id`. The server does **not** re-roll — it trusts the supplied `tier_id`/`category_id`/`multiplier` and only recomputes the *coin amount* from the tier's stored `coin_multiplier`. If you need anti-cheat, the roll has to move server-side.
+   **Redeem without spinning** (`POST /api/spins/redeem` `{ token_id }` for one, `POST /api/spins/redeem_all` for all): cash a token out at the guaranteed **Tier-1 "safe floor"** rate — `round(base_value × tier1.coin_multiplier)` — no RNG, and the bonus carry is left untouched.
 
-**Bonus carry:** landing on a Bonus slice (tier_level 0) pays 0 but sets a client-side `pendingMultiplier ×= 1.3` for the next spin, passed back as `multiplier`. Any non-bonus spin resets it to 1.
+**Trust model (important):** the wheel is **server-authoritative**. The server rolls the landing slice and computes the payout; the client only sends `{ token_id, category_id }` and animates to the `tier_id` the server returns. Do **not** reintroduce a client-supplied `tier_id` or `multiplier` — that was the original exploit (a client could name its own winning tier and an arbitrary multiplier to mint unlimited coins). `RewardWheel.jsx` deliberately no longer rolls locally.
+
+**Bonus carry:** landing on a Bonus slice (tier_level 0) pays 0 but multiplies the **server-tracked** `user_stats.pending_multiplier` by 1.3 for the next spin; any non-bonus spin resets it to 1. The client reads it (via `pendingMultiplier` from stats) only to preview/label — it never sends it.
 
 **Categories** are cosmetic labels for the prize: a category supplies `t1_label`/`t2_label`/`t3_label`, mapped to tier_levels 1/2/3 (Jackpot uses `t3_label`). They rename what you won; they don't change payout.
 
 **Jars** (`POST /api/jars/:id/redeem`) spend `paperclips` (coins) equal to `jar.target`. **Tiers** are read-only except `coin_multiplier`, editable via `PUT /api/tiers/:id`. Every coin-affecting action appends to `activity_log` (`event_type`, `summary`, `coin_delta`), surfaced read-only via `GET /api/activity`.
 
-If you change payouts or drop rates, the knobs span: tier `probability` + `coin_multiplier` (DB/seed), the `effectiveMultiplier` logic in `server/index.js`, and the client roll + preview math in `RewardWheel.jsx`. Update them together.
+If you change payouts or drop rates, the knobs span: tier `probability` + `coin_multiplier` (DB/seed), the `rollTier`/`effectiveMultiplier` logic in `server/index.js` (and the redeem rate, which reads the Tier-1 multiplier), and the preview math in `RewardWheel.jsx`. Update them together.
 
 ### Frontend (`src/`)
 
