@@ -1,79 +1,89 @@
-import { useState } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useHabits } from '../store/HabitContext';
-import { RotateCw, Clock, X } from 'lucide-react';
+import { RotateCw } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
-// A simple bonus modal for the 10-minute discount logic
-function BonusModal({ onClose }) {
-  // Hardcoded for MVP logic as requested
-  return (
-    <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
-      <motion.div initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="glass-panel" style={{ padding: '24px', width: '90%', maxWidth: '400px', position: 'relative', textAlign: 'center' }}>
-        <button onClick={onClose} style={{ position: 'absolute', top: '10px', right: '10px', background: 'none', border: 'none', color: 'var(--text-muted)' }}><X /></button>
-        <h2 style={{ fontSize: '1.5rem', color: 'var(--accent-gold)', marginBottom: '16px' }}>BONUS ROUND</h2>
-        <div style={{ display: 'flex', justifyContent: 'center', margin: '20px 0' }}>
-          <Clock size={48} color="var(--accent-neon-pink)" />
-        </div>
-        <p style={{ marginBottom: '16px', fontSize: '1.1rem' }}>You have <strong>10 Minutes</strong> to complete a habit for a 50% discount to win a free Golden Coin!</p>
-        <button className="btn btn-primary" onClick={onClose}>Start Timer</button>
-      </motion.div>
-    </div>
-  );
-}
+const tierLabel = (tier, category) => {
+  if (tier.tier_level === 0) return 'Bonus';
+  if (tier.tier_level === 4) return 'Jackpot';
+  if (!category) return '';
+  if (tier.tier_level === 1) return category.t1_label;
+  if (tier.tier_level === 2) return category.t2_label;
+  if (tier.tier_level === 3) return category.t3_label;
+  return '';
+};
+
+// Returns [{ tier, startDeg, endDeg, centerDeg }] given an ordered tier list
+const computeSlices = (tiers) => {
+  const total = tiers.reduce((s, t) => s + (t.probability ?? 0), 0) || 1;
+  let cursor = 0;
+  return tiers.map(tier => {
+    const span = (tier.probability / total) * 360;
+    const startDeg = cursor;
+    const endDeg = cursor + span;
+    cursor = endDeg;
+    return { tier, startDeg, endDeg, centerDeg: startDeg + span / 2 };
+  });
+};
 
 export default function RewardWheel() {
-  const { inventory, spendInventory, spinTokens, spendSpinToken, tiers } = useHabits();
+  const { spinTokens, tiers, categories, playSpin } = useHabits();
   const [isSpinning, setIsSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [result, setResult] = useState(null);
-  const [nearMissMsg, setNearMissMsg] = useState(null);
-  const [activeTierLevel, setActiveTierLevel] = useState(1);
-  const [showBonus, setShowBonus] = useState(false);
+  const [pendingMultiplier, setPendingMultiplier] = useState(1);
+  const [selectedCategoryId, setSelectedCategoryId] = useState('');
+  const [selectedTokenId, setSelectedTokenId] = useState('');
 
-  if (!tiers || tiers.length === 0) return <div>No tiers configured in Settings!</div>;
+  const sortedTokens = useMemo(
+    () => [...(spinTokens || [])].sort((a, b) => b.base_value - a.base_value || a.id - b.id),
+    [spinTokens]
+  );
 
-  const SLICE_ANGLE = 360 / tiers.length;
-
-  const hasGolden = inventory.find(i => i.color === 'Golden' && i.quantity >= 1);
-  const colorsWithTwo = inventory.filter(i => i.color !== 'Golden' && i.quantity >= 2);
-  const colorsWithThree = inventory.filter(i => i.color !== 'Golden' && i.quantity >= 3);
-
-  const activateTier2 = () => {
-    if (colorsWithTwo.length > 0) {
-      spendInventory(colorsWithTwo[0].color, 2).then(success => { if (success) setActiveTierLevel(2); });
+  // Default token = highest base value
+  useEffect(() => {
+    if (!selectedTokenId && sortedTokens.length > 0) {
+      setSelectedTokenId(String(sortedTokens[0].id));
+    } else if (selectedTokenId && !sortedTokens.find(t => String(t.id) === selectedTokenId)) {
+      setSelectedTokenId(sortedTokens.length > 0 ? String(sortedTokens[0].id) : '');
     }
-  };
+  }, [sortedTokens, selectedTokenId]);
 
-  const activateTier3 = () => {
-    if (colorsWithThree.length > 0) {
-      spendInventory(colorsWithThree[0].color, 3).then(success => { if (success) setActiveTierLevel(3); });
-    } else if (hasGolden) {
-      spendInventory('Golden', 1).then(success => { if (success) setActiveTierLevel(3); });
-    }
-  };
+  if (!tiers || tiers.length === 0) return <div>No wheel slices configured in Settings!</div>;
+  if (!categories || categories.length === 0) {
+    return <div style={{ textAlign: 'center', padding: '32px' }}>
+      <h2 style={{ marginBottom: '12px' }}>No reward categories yet</h2>
+      <p style={{ color: 'var(--text-muted)' }}>Add one in Settings to start spinning.</p>
+    </div>;
+  }
+
+  const slices = useMemo(() => computeSlices(tiers), [tiers]);
+  const conicStops = slices
+    .map(s => `${s.tier.color} ${s.startDeg}deg ${s.endDeg}deg`)
+    .join(', ');
+  const selectedCategory = categories.find(c => c.id === Number(selectedCategoryId));
+  const selectedToken = sortedTokens.find(t => String(t.id) === selectedTokenId);
+  const canSpin = !isSpinning && selectedCategory && selectedToken;
+
+  const t3 = tiers.find(t => t.tier_level === 3);
+  const previewLine = selectedToken && t3
+    ? `Preview: Small → ${Math.round(selectedToken.base_value * (tiers.find(t=>t.tier_level===1)?.coin_multiplier ?? 0) * pendingMultiplier)}, Medium → ${Math.round(selectedToken.base_value * (tiers.find(t=>t.tier_level===2)?.coin_multiplier ?? 0) * pendingMultiplier)}, Big → ${Math.round(selectedToken.base_value * t3.coin_multiplier * pendingMultiplier)}, Jackpot → ${Math.round(selectedToken.base_value * t3.coin_multiplier * 2 * pendingMultiplier)} coins`
+    : null;
 
   const spin = async () => {
-    if (isSpinning) return;
-    if (spinTokens < 1) {
-      alert("You need a Spin Token! Go complete a habit.");
-      return;
-    }
+    if (!canSpin) return;
 
-    const success = await spendSpinToken();
-    if (!success) return;
+    const currentMultiplier = pendingMultiplier;
+    const currentCategory = selectedCategory;
+    const currentToken = selectedToken;
 
     setIsSpinning(true);
     setResult(null);
-    setNearMissMsg(null);
-    setShowBonus(false);
 
-    // Physical wheel always has a random physical landing based on original probabilities.
-    // Normalize so user-configured tiers don't have to sum to exactly 1.0.
-    const totalProb = tiers.reduce((sum, t) => sum + t.probability, 0) || 1;
-    const rand = Math.random() * totalProb;
+    const rand = Math.random();
     let cumulative = 0;
-    let selectedIndex = tiers.length - 1;
+    let selectedIndex = 0;
     for (let i = 0; i < tiers.length; i++) {
       cumulative += tiers[i].probability;
       if (rand <= cumulative) {
@@ -81,81 +91,133 @@ export default function RewardWheel() {
         break;
       }
     }
+    const landing = tiers[selectedIndex];
 
-    const physicalLandingTier = tiers[selectedIndex];
-
-    // Calculate rotation to land in the center of the slice
-    const spinSpins = 5; 
-    const sliceCenter = (selectedIndex * SLICE_ANGLE) + (SLICE_ANGLE / 2);
-    const targetRotation = rotation + (spinSpins * 360) + (360 - sliceCenter);
-
+    const spinSpins = 5;
+    const sliceCenter = slices[selectedIndex].centerDeg;
+    // Target angle (mod 360) where slice center sits under the top pointer.
+    const targetMod = ((360 - sliceCenter) % 360 + 360) % 360;
+    const currentMod = ((rotation % 360) + 360) % 360;
+    let delta = targetMod - currentMod;
+    if (delta <= 0) delta += 360;
+    const targetRotation = rotation + (spinSpins * 360) + delta;
     setRotation(targetRotation);
 
-    setTimeout(() => {
+    setTimeout(async () => {
       setIsSpinning(false);
-      
-      let actualPrize = physicalLandingTier;
+      try {
+        const play = await playSpin(currentToken.id, landing.id, currentCategory.id, currentMultiplier);
+        const isBonus = landing.tier_level === 0;
+        const isJackpot = landing.tier_level === 4;
 
-      // True Near Miss Logic!
-      // If landed on Tier 2 or 3, but haven't unlocked it, downgrade to Tier 1
-      if (physicalLandingTier.tier_level > activeTierLevel && physicalLandingTier.tier_level !== 0 && physicalLandingTier.tier_level !== 4) {
-        actualPrize = tiers.find(t => t.tier_level === 1) || tiers[0];
-        setNearMissMsg(`NEAR MISS! You physically landed on ${physicalLandingTier.label}, but because you only unlocked Tier ${activeTierLevel}, you were downgraded to ${actualPrize.label}.`);
-      }
+        if (isBonus) {
+          const nextMult = currentMultiplier * 1.3;
+          setPendingMultiplier(nextMult);
+          setResult({
+            kind: 'bonus',
+            label: 'BONUS!',
+            sub: `Free re-spin coming up at ${nextMult.toFixed(2)}× payout — pick a token`,
+            color: landing.color,
+          });
+          confetti({ particleCount: 60, spread: 80, origin: { y: 0.7 } });
+        } else if (isJackpot) {
+          setPendingMultiplier(1);
+          setResult({
+            kind: 'jackpot',
+            label: `JACKPOT! ${currentCategory.t3_label}`,
+            sub: `+${play.awarded} coins (${currentToken.habit_name} · base ${currentToken.base_value})`,
+            color: landing.color,
+          });
+          confetti({ particleCount: 200, spread: 120, origin: { y: 0.6 } });
+        } else {
+          setPendingMultiplier(1);
+          setResult({
+            kind: 'tier',
+            label: tierLabel(landing, currentCategory),
+            sub: `+${play.awarded} coins (${currentToken.habit_name} · base ${currentToken.base_value})`,
+            color: landing.color,
+          });
+          confetti({ particleCount: 40, spread: 60, origin: { y: 0.8 } });
+        }
 
-      setResult(actualPrize);
-      
-      // Reset active tier back to 1 after spin
-      setActiveTierLevel(1);
-
-      if (actualPrize.tier_level === 0 || actualPrize.label.toLowerCase().includes('bonus')) {
-        setShowBonus(true);
-        confetti({ particleCount: 50, spread: 80, origin: { y: 0.8 } });
-      } else if (actualPrize.label.toLowerCase().includes('jackpot')) {
-        confetti({ particleCount: 150, spread: 100, origin: { y: 0.6 } });
-      } else {
-        confetti({ particleCount: 30, spread: 50, origin: { y: 0.8 } });
+        setSelectedCategoryId('');
+      } catch (e) {
+        setResult({ kind: 'error', label: 'Error', sub: e.message, color: '#ef4444' });
+        setPendingMultiplier(1);
       }
     }, 3000);
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', alignItems: 'center', paddingBottom: '24px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', alignItems: 'center', paddingBottom: '24px' }}>
       <div style={{ textAlign: 'center' }}>
         <h2 style={{ fontSize: '1.5rem', marginBottom: '8px' }}>Reward Wheel</h2>
-        <p style={{ color: 'var(--text-muted)' }}>Spin Tokens: <strong style={{ color: 'var(--accent-neon-pink)' }}>{spinTokens}</strong></p>
+        <p style={{ color: 'var(--text-muted)' }}>
+          Spin Tokens: <strong style={{ color: 'var(--accent-neon-pink)' }}>{spinTokens.length}</strong>
+          {pendingMultiplier > 1 && (
+            <span style={{ marginLeft: '12px', color: 'var(--accent-gold)' }}>
+              Bonus carry: {pendingMultiplier.toFixed(2)}× payout
+            </span>
+          )}
+        </p>
       </div>
 
-      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
-        <button className={`btn ${activeTierLevel >= 1 ? 'btn-primary' : 'btn-outline'}`} disabled>Tier 1 (Active)</button>
-        <button 
-          className={`btn ${activeTierLevel >= 2 ? 'btn-primary' : 'btn-outline'}`} 
-          onClick={activateTier2}
-          disabled={colorsWithTwo.length === 0 || activeTierLevel >= 2}
+      <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          Token to spin (highest base default):
+        </label>
+        <select
+          value={selectedTokenId}
+          onChange={e => setSelectedTokenId(e.target.value)}
+          disabled={isSpinning || sortedTokens.length === 0}
+          style={{ padding: '10px', borderRadius: '6px', fontSize: '1rem' }}
         >
-          {activeTierLevel >= 2 ? 'Tier 2 Active' : 'Pay 2 Matches -> Tier 2'}
-        </button>
-        <button 
-          className={`btn ${activeTierLevel >= 3 ? 'btn-primary' : 'btn-outline'}`} 
-          onClick={activateTier3}
-          disabled={(colorsWithThree.length === 0 && !hasGolden) || activeTierLevel >= 3}
-          style={hasGolden && activeTierLevel < 3 ? { borderColor: 'var(--accent-gold)', color: 'var(--accent-gold)' } : {}}
-        >
-          {activeTierLevel >= 3 ? 'Tier 3 Active' : (hasGolden ? 'Spend Golden Coin!' : 'Pay 3 Matches -> Tier 3')}
-        </button>
+          {sortedTokens.length === 0 ? (
+            <option value="">No tokens — complete a habit first</option>
+          ) : (
+            sortedTokens.map(t => (
+              <option key={t.id} value={t.id}>
+                {t.habit_name} · base {t.base_value}
+              </option>
+            ))
+          )}
+        </select>
       </div>
 
-      <div style={{ position: 'relative', width: '280px', height: '280px', margin: '20px auto' }}>
-        {/* Pointer */}
+      <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          Reward category for this spin:
+        </label>
+        <select
+          value={selectedCategoryId}
+          onChange={e => setSelectedCategoryId(e.target.value)}
+          disabled={isSpinning}
+          style={{ padding: '10px', borderRadius: '6px', fontSize: '1rem' }}
+        >
+          <option value="">— select —</option>
+          {categories.map(c => (
+            <option key={c.id} value={c.id}>
+              {c.name} ({c.t1_label} / {c.t2_label} / {c.t3_label})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {previewLine && (
+        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+          {previewLine}
+        </div>
+      )}
+
+      <div style={{ position: 'relative', width: '280px', height: '280px', margin: '12px auto' }}>
         <div style={{
           position: 'absolute', top: '-15px', left: '50%', transform: 'translateX(-50%)',
           width: 0, height: 0, borderLeft: '15px solid transparent', borderRight: '15px solid transparent',
           borderTop: '25px solid white', zIndex: 10
         }} />
-        
-        {/* Border Container */}
+
         <div style={{
-          width: '100%', height: '100%', borderRadius: '50%', 
+          width: '100%', height: '100%', borderRadius: '50%',
           border: '4px solid var(--border-color)', boxShadow: '0 0 20px rgba(0,0,0,0.5)',
           position: 'absolute', top: 0, left: 0, zIndex: 5, pointerEvents: 'none'
         }} />
@@ -163,48 +225,67 @@ export default function RewardWheel() {
         <motion.div
           animate={{ rotate: rotation }}
           transition={{ duration: 3, type: "spring", bounce: 0.1, damping: 20 }}
-          style={{ 
-            width: '100%', height: '100%', borderRadius: '50%', overflow: 'hidden', position: 'relative', 
-            background: `conic-gradient(${tiers.map((p, i) => `${p.color} ${i * SLICE_ANGLE}deg ${(i + 1) * SLICE_ANGLE}deg`).join(', ')})`,
+          style={{
+            width: '100%', height: '100%', borderRadius: '50%', overflow: 'hidden', position: 'relative',
+            background: `conic-gradient(${conicStops})`,
             clipPath: 'circle(50% at 50% 50%)'
           }}
         >
-          {tiers.map((prize, i) => {
-            const angle = (i * SLICE_ANGLE) + (SLICE_ANGLE / 2);
+          {slices.map(({ tier, centerDeg, startDeg, endDeg }) => {
+            const span = endDeg - startDeg;
+            const showLabel = span >= 12;
+            const fontSize = span < 25 ? '0.6rem' : '0.8rem';
+            const labelWidth = Math.min(80, Math.max(40, span * 1.5));
             return (
-              <div key={prize.id} style={{
+              <div key={tier.id} style={{
                 position: 'absolute', top: 0, left: 0, width: '100%', height: '100%',
-                transform: `rotate(${angle}deg)`, pointerEvents: 'none'
+                transform: `rotate(${centerDeg}deg)`, pointerEvents: 'none'
               }}>
-                <div style={{
-                  position: 'absolute', top: '12%', left: '50%', transform: 'translateX(-50%)',
-                  color: 'white', fontWeight: 'bold', fontSize: '0.9rem', textShadow: '0 1px 4px rgba(0,0,0,0.8)',
-                  textAlign: 'center', width: '60px'
-                }}>
-                  {prize.label}
-                </div>
+                {showLabel && (
+                  <div style={{
+                    position: 'absolute', top: '10%', left: '50%', transform: 'translateX(-50%)',
+                    color: 'white', fontWeight: 'bold', fontSize, textShadow: '0 1px 4px rgba(0,0,0,0.8)',
+                    textAlign: 'center', width: `${labelWidth}px`, lineHeight: 1.1,
+                  }}>
+                    {tierLabel(tier, selectedCategory)}
+                  </div>
+                )}
               </div>
             );
           })}
         </motion.div>
       </div>
 
-      <button className="btn btn-gold" onClick={spin} disabled={isSpinning || spinTokens < 1} style={{ width: '100%', padding: '16px', fontSize: '1.2rem' }}>
+      <button
+        className="btn btn-gold"
+        onClick={spin}
+        disabled={!canSpin}
+        style={{ width: '100%', padding: '16px', fontSize: '1.2rem' }}
+      >
         <RotateCw size={24} className={isSpinning ? "spin-anim" : ""} />
-        {isSpinning ? 'Spinning...' : 'SPIN THE WHEEL'}
+        {isSpinning ? 'Spinning...' : (pendingMultiplier > 1 ? 'BONUS SPIN' : 'SPIN THE WHEEL')}
       </button>
+
+      {!canSpin && !isSpinning && (
+        <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          {sortedTokens.length === 0 ? 'Complete a habit to earn a token.' : !selectedCategory ? 'Pick a category to enable spinning.' : ''}
+        </div>
+      )}
 
       <AnimatePresence>
         {result && (
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }} className="glass-panel" style={{ padding: '16px', width: '100%', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {nearMissMsg && <div style={{ color: '#ef4444', fontWeight: 'bold', fontSize: '0.9rem', marginBottom: '8px' }}>{nearMissMsg}</div>}
-            <h3 style={{ fontSize: '1.5rem', color: result.color }}>You won: {result.label}!</h3>
-            <p style={{ color: 'var(--text-muted)' }}>Enjoy your reward.</p>
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -20 }}
+            className="glass-panel"
+            style={{ padding: '16px', width: '100%', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '8px' }}
+          >
+            <h3 style={{ fontSize: '1.5rem', color: result.color }}>{result.label}</h3>
+            {result.sub && <p style={{ color: 'var(--text-muted)' }}>{result.sub}</p>}
           </motion.div>
         )}
       </AnimatePresence>
-
-      {showBonus && <BonusModal onClose={() => setShowBonus(false)} />}
     </div>
   );
 }

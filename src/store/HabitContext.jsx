@@ -13,6 +13,8 @@ export const HabitProvider = ({ children }) => {
   const [habits, setHabits] = useState([]);
   const [jars, setJars] = useState([]);
   const [tiers, setTiers] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [activity, setActivity] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const authFetch = async (url, options = {}) => {
@@ -63,24 +65,36 @@ export const HabitProvider = ({ children }) => {
     setHabits([]);
     setJars([]);
     setTiers([]);
+    setCategories([]);
+    setSpinTokens([]);
+    setActivity([]);
   };
 
-  const [spinTokens, setSpinTokens] = useState(0);
-  const [inventory, setInventory] = useState([]);
+  const [spinTokens, setSpinTokens] = useState([]);
+
+  const fetchActivity = async () => {
+    try {
+      const res = await authFetch('/api/activity?limit=200');
+      setActivity(await res.json());
+    } catch (e) {
+      console.error("Failed to fetch activity", e);
+    }
+  };
 
   const fetchData = async () => {
     try {
-      const [statsRes, habitsRes, jarsRes, tiersRes, invRes] = await Promise.all([
-        authFetch('/api/stats'), authFetch('/api/habits'), authFetch('/api/jars'), authFetch('/api/tiers'), authFetch('/api/inventory')
+      const [statsRes, habitsRes, jarsRes, tiersRes, catsRes, tokensRes, actRes] = await Promise.all([
+        authFetch('/api/stats'), authFetch('/api/habits'), authFetch('/api/jars'), authFetch('/api/tiers'), authFetch('/api/categories'), authFetch('/api/spin_tokens'), authFetch('/api/activity?limit=200')
       ]);
       const stats = await statsRes.json();
       setPaperclips(stats.paperclips || 0);
       setLifetimePaperclips(stats.lifetime_paperclips || 0);
-      setSpinTokens(stats.spin_tokens || 0);
       setHabits(await habitsRes.json());
       setJars(await jarsRes.json());
       setTiers(await tiersRes.json());
-      setInventory(await invRes.json());
+      setCategories(await catsRes.json());
+      setSpinTokens(await tokensRes.json());
+      setActivity(await actRes.json());
     } catch (e) {
       console.error("Failed to fetch API", e);
     } finally {
@@ -103,55 +117,24 @@ export const HabitProvider = ({ children }) => {
       const res = await authFetch(`/api/habits/${id}/complete`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
-        setPaperclips(data.stats.paperclips);
-        setLifetimePaperclips(data.stats.lifetime_paperclips);
-        setSpinTokens(data.stats.spin_tokens);
-        setInventory(data.inventory);
-        return data.earnedClips;
+        setSpinTokens(data.tokens);
+        fetchActivity();
       }
     } catch (e) {
       console.error("Failed to complete habit on server", e);
     }
   };
 
-  const spendSpinToken = async () => {
-    if (spinTokens < 1) return false;
-    try {
-      const res = await authFetch('/api/spins/spend', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        setSpinTokens(data.stats.spin_tokens);
-        return true;
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return false;
+  const addHabit = async (name, base_value = 5) => {
+    const res = await authFetch('/api/habits', { method: 'POST', body: JSON.stringify({ name, base_value }) });
+    setHabits([...habits, await res.json()]);
   };
 
-  const spendInventory = async (color, quantity) => {
-    try {
-      const res = await authFetch('/api/inventory/spend', { 
-        method: 'POST', body: JSON.stringify({ color, quantity }) 
-      });
-      const data = await res.json();
-      if (data.success) {
-        setInventory(data.inventory);
-        return true;
-      }
-    } catch(e) {
-      console.error(e);
-    }
-    return false;
+  const updateHabit = async (id, name, base_value) => {
+    await authFetch(`/api/habits/${id}`, { method: 'PUT', body: JSON.stringify({ name, base_value }) });
+    setHabits(habits.map(h => h.id === id ? { ...h, name, base_value } : h));
   };
 
-  const addHabit = async (name, reward) => {
-    const res = await authFetch('/api/habits', { method: 'POST', body: JSON.stringify({ name, reward }) });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to add habit');
-    setHabits([...habits, data]);
-  };
-  
   const deleteHabit = async (id) => {
     await authFetch(`/api/habits/${id}`, { method: 'DELETE' });
     setHabits(habits.filter(h => h.id !== id));
@@ -159,9 +142,7 @@ export const HabitProvider = ({ children }) => {
 
   const addJar = async (label, target, color) => {
     const res = await authFetch('/api/jars', { method: 'POST', body: JSON.stringify({ label, target, color }) });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to add jar');
-    setJars([...jars, data]);
+    setJars([...jars, await res.json()]);
   };
 
   const deleteJar = async (id) => {
@@ -169,24 +150,65 @@ export const HabitProvider = ({ children }) => {
     setJars(jars.filter(j => j.id !== id));
   };
 
-  const addTier = async (label, color, probability, tier_level) => {
-    const res = await authFetch('/api/tiers', { method: 'POST', body: JSON.stringify({ label, color, probability, tier_level }) });
+  const redeemJar = async (id) => {
+    const res = await authFetch(`/api/jars/${id}/redeem`, { method: 'POST' });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to add tier');
-    setTiers([...tiers, data]);
+    if (!res.ok) throw new Error(data.error || 'Redeem failed');
+    setPaperclips(data.stats.paperclips);
+    fetchActivity();
+    return data.jar;
   };
 
-  const deleteTier = async (id) => {
-    await authFetch(`/api/tiers/${id}`, { method: 'DELETE' });
-    setTiers(tiers.filter(t => t.id !== id));
+  const updateTierMultiplier = async (id, coin_multiplier) => {
+    await authFetch(`/api/tiers/${id}`, { method: 'PUT', body: JSON.stringify({ coin_multiplier }) });
+    setTiers(tiers.map(t => t.id === id ? { ...t, coin_multiplier } : t));
+  };
+
+  const addCategory = async (name, t1_label, t2_label, t3_label) => {
+    const res = await authFetch('/api/categories', {
+      method: 'POST',
+      body: JSON.stringify({ name, t1_label, t2_label, t3_label })
+    });
+    const cat = await res.json();
+    setCategories([...categories, cat]);
+    return cat;
+  };
+
+  const updateCategory = async (id, name, t1_label, t2_label, t3_label) => {
+    await authFetch(`/api/categories/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name, t1_label, t2_label, t3_label })
+    });
+    setCategories(categories.map(c => c.id === id ? { ...c, name, t1_label, t2_label, t3_label } : c));
+  };
+
+  const deleteCategory = async (id) => {
+    await authFetch(`/api/categories/${id}`, { method: 'DELETE' });
+    setCategories(categories.filter(c => c.id !== id));
+  };
+
+  const playSpin = async (token_id, tier_id, category_id, multiplier = 1) => {
+    const res = await authFetch('/api/spins/play', {
+      method: 'POST',
+      body: JSON.stringify({ token_id, tier_id, category_id, multiplier })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Spin failed');
+    setPaperclips(data.stats.paperclips);
+    setLifetimePaperclips(data.stats.lifetime_paperclips);
+    setSpinTokens(data.tokens);
+    fetchActivity();
+    return data;
   };
 
   return (
     <HabitContext.Provider value={{
       user, token, login, register, logout,
-      paperclips, lifetimePaperclips, habits, jars, tiers, loading,
-      spinTokens, inventory, spendSpinToken, spendInventory,
-      completeHabit, addHabit, deleteHabit, addJar, deleteJar, addTier, deleteTier
+      paperclips, lifetimePaperclips, habits, jars, tiers, categories, loading,
+      spinTokens, activity,
+      completeHabit, addHabit, updateHabit, deleteHabit, addJar, deleteJar, redeemJar,
+      updateTierMultiplier,
+      addCategory, updateCategory, deleteCategory, playSpin
     }}>
       {children}
     </HabitContext.Provider>
