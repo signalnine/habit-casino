@@ -15,6 +15,7 @@ export const HabitProvider = ({ children }) => {
   const [tiers, setTiers] = useState([]);
   const [categories, setCategories] = useState([]);
   const [activity, setActivity] = useState([]);
+  const [pendingMultiplier, setPendingMultiplier] = useState(1);
   const [loading, setLoading] = useState(true);
 
   const authFetch = async (url, options = {}) => {
@@ -68,6 +69,7 @@ export const HabitProvider = ({ children }) => {
     setCategories([]);
     setSpinTokens([]);
     setActivity([]);
+    setPendingMultiplier(1);
   };
 
   const [spinTokens, setSpinTokens] = useState([]);
@@ -89,6 +91,7 @@ export const HabitProvider = ({ children }) => {
       const stats = await statsRes.json();
       setPaperclips(stats.paperclips || 0);
       setLifetimePaperclips(stats.lifetime_paperclips || 0);
+      setPendingMultiplier(stats.pending_multiplier ?? 1);
       setHabits(await habitsRes.json());
       setJars(await jarsRes.json());
       setTiers(await tiersRes.json());
@@ -187,15 +190,18 @@ export const HabitProvider = ({ children }) => {
     setCategories(categories.filter(c => c.id !== id));
   };
 
-  const playSpin = async (token_id, tier_id, category_id, multiplier = 1) => {
+  // The server rolls the winning slice and tracks the bonus carry; we just
+  // send the token + chosen category and reflect the authoritative result.
+  const playSpin = async (token_id, category_id) => {
     const res = await authFetch('/api/spins/play', {
       method: 'POST',
-      body: JSON.stringify({ token_id, tier_id, category_id, multiplier })
+      body: JSON.stringify({ token_id, category_id })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Spin failed');
     setPaperclips(data.stats.paperclips);
     setLifetimePaperclips(data.stats.lifetime_paperclips);
+    setPendingMultiplier(data.pending_multiplier ?? 1);
     setSpinTokens(data.tokens);
     fetchActivity();
     return data;
@@ -205,7 +211,7 @@ export const HabitProvider = ({ children }) => {
     <HabitContext.Provider value={{
       user, token, login, register, logout,
       paperclips, lifetimePaperclips, habits, jars, tiers, categories, loading,
-      spinTokens, activity,
+      spinTokens, activity, pendingMultiplier,
       completeHabit, addHabit, updateHabit, deleteHabit, addJar, deleteJar, redeemJar,
       updateTierMultiplier,
       addCategory, updateCategory, deleteCategory, playSpin

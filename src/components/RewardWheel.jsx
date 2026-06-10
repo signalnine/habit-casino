@@ -28,11 +28,10 @@ const computeSlices = (tiers) => {
 };
 
 export default function RewardWheel() {
-  const { spinTokens, tiers, categories, playSpin } = useHabits();
+  const { spinTokens, tiers, categories, playSpin, pendingMultiplier } = useHabits();
   const [isSpinning, setIsSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [result, setResult] = useState(null);
-  const [pendingMultiplier, setPendingMultiplier] = useState(1);
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
   const [selectedTokenId, setSelectedTokenId] = useState('');
 
@@ -74,23 +73,23 @@ export default function RewardWheel() {
   const spin = async () => {
     if (!canSpin) return;
 
-    const currentMultiplier = pendingMultiplier;
     const currentCategory = selectedCategory;
     const currentToken = selectedToken;
 
     setIsSpinning(true);
     setResult(null);
 
-    const rand = Math.random();
-    let cumulative = 0;
-    let selectedIndex = 0;
-    for (let i = 0; i < tiers.length; i++) {
-      cumulative += tiers[i].probability;
-      if (rand <= cumulative) {
-        selectedIndex = i;
-        break;
-      }
+    // Server decides the winning slice and the payout; we animate to it.
+    let play;
+    try {
+      play = await playSpin(currentToken.id, currentCategory.id);
+    } catch (e) {
+      setResult({ kind: 'error', label: 'Error', sub: e.message, color: '#ef4444' });
+      setIsSpinning(false);
+      return;
     }
+
+    const selectedIndex = Math.max(0, tiers.findIndex(t => t.id === play.tier_id));
     const landing = tiers[selectedIndex];
 
     const spinSpins = 5;
@@ -103,48 +102,38 @@ export default function RewardWheel() {
     const targetRotation = rotation + (spinSpins * 360) + delta;
     setRotation(targetRotation);
 
-    setTimeout(async () => {
+    setTimeout(() => {
       setIsSpinning(false);
-      try {
-        const play = await playSpin(currentToken.id, landing.id, currentCategory.id, currentMultiplier);
-        const isBonus = landing.tier_level === 0;
-        const isJackpot = landing.tier_level === 4;
+      const isBonus = play.tier_level === 0;
+      const isJackpot = play.tier_level === 4;
 
-        if (isBonus) {
-          const nextMult = currentMultiplier * 1.3;
-          setPendingMultiplier(nextMult);
-          setResult({
-            kind: 'bonus',
-            label: 'BONUS!',
-            sub: `Free re-spin coming up at ${nextMult.toFixed(2)}× payout — pick a token`,
-            color: landing.color,
-          });
-          confetti({ particleCount: 60, spread: 80, origin: { y: 0.7 } });
-        } else if (isJackpot) {
-          setPendingMultiplier(1);
-          setResult({
-            kind: 'jackpot',
-            label: `JACKPOT! ${currentCategory.t3_label}`,
-            sub: `+${play.awarded} coins (${currentToken.habit_name} · base ${currentToken.base_value})`,
-            color: landing.color,
-          });
-          confetti({ particleCount: 200, spread: 120, origin: { y: 0.6 } });
-        } else {
-          setPendingMultiplier(1);
-          setResult({
-            kind: 'tier',
-            label: tierLabel(landing, currentCategory),
-            sub: `+${play.awarded} coins (${currentToken.habit_name} · base ${currentToken.base_value})`,
-            color: landing.color,
-          });
-          confetti({ particleCount: 40, spread: 60, origin: { y: 0.8 } });
-        }
-
-        setSelectedCategoryId('');
-      } catch (e) {
-        setResult({ kind: 'error', label: 'Error', sub: e.message, color: '#ef4444' });
-        setPendingMultiplier(1);
+      if (isBonus) {
+        setResult({
+          kind: 'bonus',
+          label: 'BONUS!',
+          sub: `Free re-spin coming up at ${(play.pending_multiplier ?? 1).toFixed(2)}× payout — pick a token`,
+          color: landing.color,
+        });
+        confetti({ particleCount: 60, spread: 80, origin: { y: 0.7 } });
+      } else if (isJackpot) {
+        setResult({
+          kind: 'jackpot',
+          label: `JACKPOT! ${currentCategory.t3_label}`,
+          sub: `+${play.awarded} coins (${currentToken.habit_name} · base ${currentToken.base_value})`,
+          color: landing.color,
+        });
+        confetti({ particleCount: 200, spread: 120, origin: { y: 0.6 } });
+      } else {
+        setResult({
+          kind: 'tier',
+          label: tierLabel(landing, currentCategory),
+          sub: `+${play.awarded} coins (${currentToken.habit_name} · base ${currentToken.base_value})`,
+          color: landing.color,
+        });
+        confetti({ particleCount: 40, spread: 60, origin: { y: 0.8 } });
       }
+
+      setSelectedCategoryId('');
     }, 3000);
   };
 

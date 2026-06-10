@@ -25,6 +25,7 @@ db.exec(`
     user_id INTEGER NOT NULL,
     paperclips INTEGER DEFAULT 0,
     lifetime_paperclips INTEGER DEFAULT 0,
+    pending_multiplier REAL NOT NULL DEFAULT 1,
     FOREIGN KEY(user_id) REFERENCES users(id)
   );
 
@@ -118,6 +119,9 @@ if (!habitCols.includes('base_value')) {
 const userStatsCols = db.prepare("PRAGMA table_info(user_stats)").all().map(c => c.name);
 if (userStatsCols.includes('spin_tokens')) {
   db.prepare("ALTER TABLE user_stats DROP COLUMN spin_tokens").run();
+}
+if (!userStatsCols.includes('pending_multiplier')) {
+  db.prepare("ALTER TABLE user_stats ADD COLUMN pending_multiplier REAL NOT NULL DEFAULT 1").run();
 }
 
 const usersWithoutCategory = db.prepare(`
