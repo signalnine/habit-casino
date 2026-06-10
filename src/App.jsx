@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { HabitProvider, useHabits } from './store/HabitContext';
-import { ListTodo, Dices, Trophy, Settings as SettingsIcon, X } from 'lucide-react';
+import { ListTodo, Dices, Trophy, History as HistoryIcon, Settings as SettingsIcon, X } from 'lucide-react';
 import HabitList from './components/HabitList';
 import RewardWheel from './components/RewardWheel';
 import MilestoneJars from './components/MilestoneJars';
+import History from './components/History';
 import Settings from './components/Settings';
 import Auth from './components/Auth';
 
@@ -40,6 +41,7 @@ function AppContent() {
             {activeTab === 'habits' && <HabitList />}
             {activeTab === 'casino' && <RewardWheel />}
             {activeTab === 'jars' && <MilestoneJars />}
+            {activeTab === 'history' && <History />}
           </>
         )}
       </main>
@@ -72,13 +74,22 @@ function AppContent() {
             <span style={{ fontSize: '0.75rem', marginTop: '4px', fontWeight: activeTab === 'casino' ? '800' : '600' }}>Casino</span>
           </button>
           
-          <button 
-            className="btn" 
+          <button
+            className="btn"
             style={{ flexDirection: 'column', background: 'transparent', color: activeTab === 'jars' ? 'var(--accent-gold)' : 'var(--text-muted)' }}
             onClick={() => setActiveTab('jars')}
           >
             <Trophy size={28} />
             <span style={{ fontSize: '0.75rem', marginTop: '4px', fontWeight: activeTab === 'jars' ? '800' : '600' }}>Jars</span>
+          </button>
+
+          <button
+            className="btn"
+            style={{ flexDirection: 'column', background: 'transparent', color: activeTab === 'history' ? 'var(--text-primary)' : 'var(--text-muted)' }}
+            onClick={() => setActiveTab('history')}
+          >
+            <HistoryIcon size={28} />
+            <span style={{ fontSize: '0.75rem', marginTop: '4px', fontWeight: activeTab === 'history' ? '800' : '600' }}>History</span>
           </button>
         </nav>
       )}
